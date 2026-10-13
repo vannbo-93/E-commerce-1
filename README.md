@@ -29,7 +29,7 @@ A full-stack e-commerce web application built with **React + TypeScript** on the
 
 | Role | Email | Password |
 |---|---|---|
-| Customer | `analowal93@gmail.com` | `123456` |
+| Customer | `demo@shop-demo.com` | `123456` |
 
 ---
 
