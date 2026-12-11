@@ -71,10 +71,14 @@ export type ProductSort = (typeof PRODUCT_SORTS)[number];
 const SORT_MAP: Record<ProductSort, Record<string, 1 | -1>> = {
   newest: { _id: -1 }, // ObjectId يبدأ بوقت الإنشاء، فلا يحتاج createdAt
   price_asc: { price: 1, _id: -1 },
-  price_desc: { price: -1, _id: -1 },
+  // _id: 1 لا -1: عكس الفهرس { price: 1, _id: -1 } بالضبط، فيُقرأ الفهرس بالمقلوب.
+  // مع _id: -1 لا يطابقه أي اتجاه، فيرتّب MongoDB كل المنتجات في الذاكرة
+  price_desc: { price: -1, _id: 1 },
   rating: { "rating.value": -1, "rating.count": -1, _id: -1 },
 };
 
+// غياب limit = صفحة افتراضية، لا كل المنتجات: ردّ بحجم ثابت مهما كبر الكتالوج
+const DEFAULT_LIMIT = 12;
 const MAX_LIMIT = 50;
 
 export interface ProductListQuery {
@@ -86,7 +90,7 @@ export interface ProductListQuery {
   onSale?: boolean; // المنتجات التي سعرها قبل الخصم أعلى من سعرها الحالي
   sort?: ProductSort;
   page?: number;
-  limit?: number; // غيابه = كل المنتجات (توافق مع صفحات الأدمن الحالية)
+  limit?: number; // غيابه = DEFAULT_LIMIT، وأقصاه MAX_LIMIT
 }
 
 export interface ProductListResult {
@@ -94,7 +98,7 @@ export interface ProductListResult {
   total: number;
   page: number;
   pages: number;
-  limit: number | null;
+  limit: number;
 }
 
 // يهرّب رموز regex: بحث المستخدم عن "c++" لا يجب أن يُفسَّر كتعبير نمطي
@@ -208,16 +212,16 @@ export const listProducts = async (
   }
 
   const sort = SORT_MAP[q.sort ?? "newest"];
-  const limit = q.limit ?? null;
-  const page = limit === null ? 1 : (q.page ?? 1);
-
-  let findQuery = Product.find(filter).populate(populateOptions).sort(sort);
-  if (limit !== null) {
-    findQuery = findQuery.skip((page - 1) * limit).limit(limit);
-  }
+  // الحد يُفرض هنا أيضًا، لا في parseProductQuery وحده: أي مستدعٍ آخر محمي
+  const limit = Math.min(q.limit ?? DEFAULT_LIMIT, MAX_LIMIT);
+  const page = q.page ?? 1;
 
   const [products, total] = await Promise.all([
-    findQuery,
+    Product.find(filter)
+      .populate(populateOptions)
+      .sort(sort)
+      .skip((page - 1) * limit)
+      .limit(limit),
     Product.countDocuments(filter),
   ]);
 
@@ -225,7 +229,7 @@ export const listProducts = async (
     products,
     total,
     page,
-    pages: limit === null ? 1 : Math.max(1, Math.ceil(total / limit)),
+    pages: Math.max(1, Math.ceil(total / limit)),
     limit,
   };
 };

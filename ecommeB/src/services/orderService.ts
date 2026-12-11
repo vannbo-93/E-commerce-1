@@ -1,5 +1,5 @@
 /** @format */
-import mongoose from "mongoose";
+import mongoose, { type ClientSession } from "mongoose";
 import Order, {
   ORDER_STATUSES,
   PAYMENT_METHODS,
@@ -124,15 +124,21 @@ const quantitiesByProduct = (
 
 type ObjectIdLike = { toString(): string };
 
+// session: يجعل الإرجاع جزءًا من نفس الـ transaction التي غيّرت حالة الطلب
 const restoreStock = async (
   items: { product: ObjectIdLike; quantity: number }[],
+  session: ClientSession,
 ) => {
   const byProduct = quantitiesByProduct(
     items.map((i) => ({ product: i.product.toString(), quantity: i.quantity })),
   );
   for (const [productId, qty] of byProduct) {
     // المنتج المحذوف منذ الطلب: updateOne لا يجد شيئًا، ولا ضرر
-    await Product.updateOne({ _id: productId }, { $inc: { stock: qty } });
+    await Product.updateOne(
+      { _id: productId },
+      { $inc: { stock: qty } },
+      { session },
+    );
   }
 };
 
@@ -156,47 +162,35 @@ export const createOrder = async (
     throw new AppError("Shipping address not found", 404);
   }
 
-  // 1) حجز السلة ذريًا: تُفرَّغ ويعود محتواها القديم في عملية واحدة.
-  //    طلب متزامن ثانٍ (ضغطة مزدوجة) يجدها فارغة فيُرفض، فلا يُنشأ طلبان
-  const claimed = await Cart.findOneAndUpdate(
-    { user: userId, "items.0": { $exists: true } },
-    { $set: { items: [] } },
-    { new: false },
-  );
-  if (!claimed) {
-    throw new AppError("Your cart is empty", 400);
-  }
-
-  const cartItems = claimed.items.map((i) => ({
-    product: i.product.toString(),
-    quantity: i.quantity,
-    color: i.color ?? null,
-  }));
-
-  const reserved: { product: string; quantity: number }[] = [];
-
-  // يعيد محتوى السلة عند الفشل ($push: لا يمسح ما أُضيف إليها في الأثناء)
-  const restoreCart = () =>
-    Cart.updateOne(
-      { user: userId },
-      {
-        $push: {
-          items: {
-            $each: claimed.items.map((i) => ({
-              product: i.product,
-              quantity: i.quantity,
-              ...(i.color ? { color: i.color } : {}),
-            })),
-          },
-        },
-      },
+  // كل ما يلي transaction واحدة: إما أن تُحفظ كل التغييرات (السلة، المخزون، الطلب)
+  // أو لا شيء منها. حتى لو ماتت الدالة في المنتصف (timeout، انقطاع الشبكة)،
+  // لا تبقى سلة مفرغة ومخزون مخصوم بلا طلب: Mongo يلغي الـ transaction وحده.
+  // عند تعارض مؤقت (TransientTransactionError) يعيد Mongoose تشغيل الدالة كلها،
+  // لذلك كل قراءة وكتابة هنا تمر بـ session ولا تعتمد على حالة من محاولة سابقة.
+  const order = await mongoose.connection.transaction(async (session) => {
+    // 1) حجز السلة: تُفرَّغ ويعود محتواها القديم في عملية واحدة.
+    //    طلب متزامن ثانٍ (ضغطة مزدوجة) يتعارض مع هذه الكتابة،
+    //    فيُعاد تشغيله بعد انتهاء الأول ويجد السلة فارغة فيُرفض، فلا يُنشأ طلبان
+    const claimed = await Cart.findOneAndUpdate(
+      { user: userId, "items.0": { $exists: true } },
+      { $set: { items: [] } },
+      { new: false, session },
     );
+    if (!claimed) {
+      throw new AppError("Your cart is empty", 400);
+    }
 
-  try {
+    const cartItems = claimed.items.map((i) => ({
+      product: i.product.toString(),
+      quantity: i.quantity,
+      color: i.color ?? null,
+    }));
+
     const products = await Product.find({
       _id: { $in: cartItems.map((i) => i.product) },
     })
       .select("name price images colors stock")
+      .session(session)
       .lean();
     const byId = new Map(products.map((p) => [p._id.toString(), p]));
 
@@ -220,17 +214,19 @@ export const createOrder = async (
       }
     }
 
-    // 3) خصم المخزون ذريًا: "اخصم فقط إن كان المتوفر كافيًا" في عملية واحدة.
-    //    طلبان متزامنان على آخر قطعة: ينجح أحدهما فقط
+    // 3) خصم المخزون: "اخصم فقط إن كان المتوفر كافيًا" في عملية واحدة.
+    //    الشرط يبقى حماية ثانية داخل الـ transaction: لا بيع زائد أبدًا
     for (const [productId, qty] of quantitiesByProduct(cartItems)) {
       const result = await Product.updateOne(
         { _id: productId, stock: { $gte: qty } },
         { $inc: { stock: -qty } },
+        { session },
       );
       if (result.modifiedCount !== 1) {
         const name = byId.get(productId)!.name;
         const current = await Product.findById(productId)
           .select("stock")
+          .session(session)
           .lean();
         const left = current?.stock ?? 0;
         throw new AppError(
@@ -240,7 +236,6 @@ export const createOrder = async (
           409,
         );
       }
-      reserved.push({ product: productId, quantity: qty });
     }
 
     // 4) لقطة الأسعار والأسماء وقت الطلب
@@ -258,35 +253,41 @@ export const createOrder = async (
     });
 
     const itemsTotal = money(items.reduce((sum, i) => sum + i.lineTotal, 0));
+
+    // رقم الطلب خارج الـ transaction عمدًا (بلا session): العدّاد مستند واحد
+    // يكتب فيه كل طلب، وداخل الـ transaction يصبح نقطة تعارض بين كل الطلبات المتزامنة.
+    // الثمن: طلب فاشل يترك فجوة في الترقيم (1001، 1003...)، وهذا مقبول
     const orderNumber = ORDER_NUMBER_OFFSET + (await nextSequence("order"));
 
-    const order = await Order.create({
-      orderNumber,
-      user: userId,
-      items,
-      shippingAddress: {
-        fullName: address.fullName,
-        phone: address.phone,
-        city: address.city,
-        street: address.street,
-        postalCode: address.postalCode,
-      },
-      paymentMethod: method,
-      paymentStatus: "unpaid",
-      status: "pending",
-      statusHistory: [{ status: "pending", at: new Date(), note: "" }],
-      itemsTotal,
-      shippingFee: SHIPPING_FEE,
-      total: money(itemsTotal + SHIPPING_FEE),
-    });
+    // create داخل session يشترط مصفوفة
+    const [created] = await Order.create(
+      [
+        {
+          orderNumber,
+          user: userId,
+          items,
+          shippingAddress: {
+            fullName: address.fullName,
+            phone: address.phone,
+            city: address.city,
+            street: address.street,
+            postalCode: address.postalCode,
+          },
+          paymentMethod: method,
+          paymentStatus: "unpaid",
+          status: "pending",
+          statusHistory: [{ status: "pending", at: new Date(), note: "" }],
+          itemsTotal,
+          shippingFee: SHIPPING_FEE,
+          total: money(itemsTotal + SHIPPING_FEE),
+        },
+      ],
+      { session },
+    );
+    return created!;
+  });
 
-    return toDetail(order);
-  } catch (err) {
-    // أي فشل: المخزون المحجوز يعود، والسلة تعود كما كانت
-    await restoreStock(reserved);
-    await restoreCart();
-    throw err;
-  }
+  return toDetail(order);
 };
 
 // ===================== المستخدم =====================
@@ -329,32 +330,39 @@ export const cancelMyOrder = async (
 ): Promise<OrderDetail> => {
   assertValidId(orderId, "Order not found");
 
-  // الشرط status: "pending" داخل نفس العملية: لا سباق مع أدمن يؤكد الطلب في نفس اللحظة
-  const order = await Order.findOneAndUpdate(
-    { _id: orderId, user: userId, status: "pending" },
-    {
-      $set: { status: "cancelled" },
-      $push: {
-        statusHistory: {
-          status: "cancelled",
-          at: new Date(),
-          note: "Cancelled by customer",
+  // تغيير الحالة وإرجاع المخزون معًا أو لا شيء: طلب ملغى دائمًا أعاد مخزونه
+  const order = await mongoose.connection.transaction(async (session) => {
+    // الشرط status: "pending" داخل نفس العملية: لا سباق مع أدمن يؤكد الطلب في نفس اللحظة
+    const cancelled = await Order.findOneAndUpdate(
+      { _id: orderId, user: userId, status: "pending" },
+      {
+        $set: { status: "cancelled" },
+        $push: {
+          statusHistory: {
+            status: "cancelled",
+            at: new Date(),
+            note: "Cancelled by customer",
+          },
         },
       },
-    },
-    { new: true },
-  );
-
-  if (!order) {
-    const exists = await Order.exists({ _id: orderId, user: userId });
-    if (!exists) throw new AppError("Order not found", 404);
-    throw new AppError(
-      "This order can no longer be cancelled. Please contact support.",
-      400,
+      { new: true, session },
     );
-  }
 
-  await restoreStock(order.items);
+    if (!cancelled) {
+      const exists = await Order.exists({ _id: orderId, user: userId }).session(
+        session,
+      );
+      if (!exists) throw new AppError("Order not found", 404);
+      throw new AppError(
+        "This order can no longer be cancelled. Please contact support.",
+        400,
+      );
+    }
+
+    await restoreStock(cancelled.items, session);
+    return cancelled;
+  });
+
   return toDetail(order);
 };
 
@@ -487,32 +495,36 @@ export const updateOrderStatus = async (
     set.paymentStatus = "paid";
   }
 
-  // الشرط status: current.status: إن غيّر أدمن آخر الحالة في نفس اللحظة، يفشل هذا التحديث
-  const order = await Order.findOneAndUpdate(
-    { _id: orderId, status: current.status },
-    {
-      $set: set,
-      $push: {
-        statusHistory: {
-          status: target,
-          at: new Date(),
-          note: note.trim().slice(0, 300),
+  // تغيير الحالة وإرجاع المخزون (عند الإلغاء) معًا أو لا شيء
+  const order = await mongoose.connection.transaction(async (session) => {
+    // الشرط status: current.status: إن غيّر أدمن آخر الحالة في نفس اللحظة، يفشل هذا التحديث
+    const updated = await Order.findOneAndUpdate(
+      { _id: orderId, status: current.status },
+      {
+        $set: set,
+        $push: {
+          statusHistory: {
+            status: target,
+            at: new Date(),
+            note: note.trim().slice(0, 300),
+          },
         },
       },
-    },
-    { new: true },
-  );
-
-  if (!order) {
-    throw new AppError(
-      "This order was updated by someone else. Refresh and try again.",
-      409,
+      { new: true, session },
     );
-  }
 
-  if (target === "cancelled") {
-    await restoreStock(order.items);
-  }
+    if (!updated) {
+      throw new AppError(
+        "This order was updated by someone else. Refresh and try again.",
+        409,
+      );
+    }
+
+    if (target === "cancelled") {
+      await restoreStock(updated.items, session);
+    }
+    return updated;
+  });
 
   return withCustomer(order);
 };

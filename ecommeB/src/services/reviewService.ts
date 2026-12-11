@@ -114,12 +114,17 @@ const withVerified = async (
   }));
 };
 
+const MAX_PRODUCT_REVIEWS = 50;
+
 export const getReviewsByProduct = async (
   productId: string,
 ): Promise<ReviewResponse[]> => {
+  // سقف أمان: منتج بآلاف التقييمات لا يُرجع ردًّا ضخمًا. العدد الكامل والمتوسط
+  // في product.rating، فلا تتأثر الأرقام المعروضة
   const reviews = await Review.find({ product: productId })
     .populate<{ user: PopulatedUser }>("user", USER_FIELDS)
     .sort({ createdAt: -1 })
+    .limit(MAX_PRODUCT_REVIEWS)
     .lean();
   return withVerified(reviews);
 };

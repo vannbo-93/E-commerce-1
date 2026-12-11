@@ -36,7 +36,7 @@ const parseStock = (value: unknown): number | undefined => {
 };
 
 // GET /product?search=&category=&brand=&minPrice=&maxPrice=&sort=&page=&limit=
-// بدون limit يعيد كل المنتجات، كما كان سابقًا (لوحة الأدمن تعتمد على ذلك)
+// بدون limit يعيد الصفحة الأولى بـ 12 منتجًا، وأقصى limit هو 50
 export const getProducts = async (req: Request, res: Response) => {
   try {
     const query = parseProductListQuery(req.query as Record<string, unknown>);
