@@ -123,7 +123,7 @@ E-commerce-1/
 
 ### Prerequisites
 - Node.js **20.11+**
-- A MongoDB database (local or Atlas)
+- A MongoDB database that supports transactions: Atlas (any tier, including the free M0), or a local **replica set** (a standalone `mongod` cannot run transactions, so placing an order fails)
 - A Cloudinary account (for image uploads)
 - Optional: an SMTP provider (e.g. Brevo). Without it, emails go to an [Ethereal](https://ethereal.email) test inbox and a preview link is printed in the terminal.
 
@@ -188,6 +188,8 @@ VITE_API_URL=http://localhost:3001
 | `npm run typecheck` | Type-check without emitting |
 | `npm run seed:admin` | Create the admin account |
 | `npm run set:stock` | Stock helper script |
+| `npm run db:indexes` | Create the database indexes defined in the models (run after a deploy that adds an index; never drops existing ones) |
+| `npm test` | Run the tests against an in-memory MongoDB replica set (orders, stock, list limits, query plans) |
 
 ---
 

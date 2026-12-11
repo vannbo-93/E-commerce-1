@@ -83,6 +83,19 @@ const productSchema = new Schema<IProduct>(
   { timestamps: true },
 );
 
+// ===================== الفهارس =====================
+// تطابق فلاتر صفحة المتجر وترتيباتها (productService.listProducts و SORT_MAP).
+// _id في آخر كل فهرس لأنه آخر مفتاح في كل ترتيب: الفرز يتم من الفهرس لا في الذاكرة.
+// البناء: تلقائي في التطوير، وفي الإنتاج بـ npm run db:indexes (انظر scripts/createIndexes.ts)
+
+// تصفح تصنيف أو ماركة بالترتيب الافتراضي (الأحدث)
+productSchema.index({ category: 1, _id: -1 });
+productSchema.index({ brand: 1, _id: -1 });
+// الترتيب بالسعر (ومدى السعر minPrice / maxPrice)
+productSchema.index({ price: 1, _id: -1 });
+// الترتيب بالتقييم
+productSchema.index({ "rating.value": -1, "rating.count": -1, _id: -1 });
+
 const Product: Model<IProduct> = model<IProduct>("Product", productSchema);
 
 export default Product;

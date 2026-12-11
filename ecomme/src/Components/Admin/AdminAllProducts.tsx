@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import AdminAllProductsCard from "./AdminAllProductsCard";
 import { ConfirmDialog, Toast } from "./AppAlerts";
 import api from "../../Api/baseURL";
+import PaginationComponent from "../Utility/Pagination";
 import { optimizeImage } from "@/utils/cloudinary";
 
 interface RawProduct {
@@ -29,10 +30,17 @@ interface ToastState {
   severity: AlertColor;
 }
 
+// الباك إند يرجع صفحة واحدة دائمًا (أقصاها 50)، فالقائمة مرقّمة من الخادم
+const PAGE_SIZE = 24;
+
 const AdminAllProducts = () => {
   const navigate = useNavigate();
 
   const [products, setProducts] = useState<Product[]>([]);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
+  // يُزاد بعد الحذف لإعادة جلب الصفحة (منتج من الصفحة التالية يملأ الفراغ)
+  const [reloadKey, setReloadKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -46,10 +54,14 @@ const AdminAllProducts = () => {
   useEffect(() => {
     let cancelled = false;
 
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- إظهار التحميل عند تغيّر الصفحة
+    setLoading(true);
+
     api
-      .get("/product")
+      .get(`/product?limit=${PAGE_SIZE}&page=${page}`)
       .then((res) => {
         if (cancelled) return;
+        setPages(res.data.pages ?? 1);
         const mapped: Product[] = res.data.products.map((p: RawProduct) => ({
           id: p._id,
           image: optimizeImage(p.images?.[0], 400),
@@ -69,7 +81,7 @@ const AdminAllProducts = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [page, reloadKey]);
 
   const productToDelete = products.find((p) => p.id === deleteId);
 
@@ -90,6 +102,9 @@ const AdminAllProducts = () => {
         message: "Product deleted successfully",
         severity: "success",
       });
+      // آخر منتج في صفحة أخيرة: ارجع صفحة، وإلا أعد جلب نفس الصفحة
+      if (products.length === 1 && page > 1) setPage(page - 1);
+      else setReloadKey((k) => k + 1);
     } catch {
       // فشل الحذف فعليًا في الخادم: نُعيد المنتج للقائمة بدل واجهة كاذبة
       setProducts(previous);
@@ -142,6 +157,17 @@ const AdminAllProducts = () => {
             />
           ))}
         </div>
+      )}
+
+      {!error && pages > 1 && (
+        <PaginationComponent
+          count={pages}
+          page={Math.min(page, pages)}
+          onPageChange={(p) => {
+            setPage(p);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+        />
       )}
 
       <ConfirmDialog

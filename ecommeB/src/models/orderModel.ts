@@ -126,6 +126,10 @@ const orderSchema = new Schema<IOrder>(
   { timestamps: true },
 );
 
+// لوحة الأدمن: تبويب حالة + الأحدث أولًا (listAllOrders). فهرس status وحده
+// يجد الطلبات لكنه يرتّبها في الذاكرة
+orderSchema.index({ status: 1, _id: -1 });
+
 const Order: Model<IOrder> = model<IOrder>("Order", orderSchema);
 
 export default Order;

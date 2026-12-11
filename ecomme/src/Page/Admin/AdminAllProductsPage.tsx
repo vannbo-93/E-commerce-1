@@ -2,7 +2,6 @@
 
 import AdminSideBar from "../../Components/Admin/AdminSideBar";
 import AdminAllProducts from "../../Components/Admin/AdminAllProducts";
-import PaginationComponent from "../../Components/Utility/Pagination";
 
 const AdminAllProductsPage = () => {
   return (
@@ -12,8 +11,8 @@ const AdminAllProductsPage = () => {
           <AdminSideBar />
         </aside>
         <main className="min-w-0 flex-1">
+          {/* الترقيم داخل AdminAllProducts: يعرف عدد الصفحات من الخادم */}
           <AdminAllProducts />
-          <PaginationComponent />
         </main>
       </div>
     </div>
